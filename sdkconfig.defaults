@@ -4,6 +4,9 @@
 # Flash size
 CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 
+# WiFi + TLS + fonts need more than the default 1 MB app slot
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+
 # OPI PSRAM (stacked in ESP32-S3R8)
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
@@ -11,3 +14,30 @@ CONFIG_SPIRAM_SPEED_80M=y
 
 # Print console over the native USB port (USB-C connector on XIAO)
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# ------------------------------------------------------------------ clock demo
+# WiFi used for SNTP time sync and the Open-Meteo weather request.
+# NOTE: a phone hotspot must expose a 2.4 GHz SSID, the ESP32-S3 has no 5 GHz radio.
+CONFIG_APP_WIFI_SSID="pura80"
+CONFIG_APP_WIFI_PASSWORD="88888888"
+
+# POSIX TZ string + the ASCII label drawn under the clock (CST-8 = UTC+08:00)
+CONFIG_APP_TZ="CST-8"
+CONFIG_APP_TZ_LABEL="UTC+08:00"
+
+# Weather source: China Weather over plain HTTP (no key, reachable in CN).
+# Switch to Open-Meteo (needs HTTPS) with APP_WEATHER_SOURCE_OPEN_METEO.
+CONFIG_APP_WEATHER_SOURCE_CN=y
+CONFIG_APP_WEATHER_CITY_ID="101040100"   # Chongqing
+
+# Only used by the Open-Meteo source
+CONFIG_APP_LATITUDE="29.5630"
+CONFIG_APP_LONGITUDE="106.5516"
+CONFIG_APP_WEATHER_PERIOD_MIN=20
+
+# HTTPS weather API: keep the CA bundle, allow the three NTP servers
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_LWIP_SNTP_MAX_SERVERS=3
+
+# WiFi/SNTP initialisation runs inside app_main
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=5120

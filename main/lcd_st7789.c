@@ -1,8 +1,5 @@
 #include "lcd_st7789.h"
 
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "driver/gpio.h"
@@ -11,7 +8,6 @@
 #include "esp_lcd_io_spi.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_st7789.h"
-#include "halloween_images.h"
 
 /* XIAO ESP32S3 D8/D9/D10 are the default SPI pins; D6/D7/D0/D1 avoid camera pins. */
 #define LCD_SPI_HOST        SPI2_HOST
@@ -22,16 +18,12 @@
 #define LCD_PIN_RST         GPIO_NUM_1    /* D0  */
 #define LCD_PIN_BLK         GPIO_NUM_2    /* D1  */
 
-#define LCD_WIDTH           240
-#define LCD_HEIGHT          280
 #define LCD_X_OFFSET        0
 #define LCD_Y_OFFSET        20
-#define LCD_IMAGE_Y_OFFSET  20
 #define LCD_PIXEL_CLOCK_HZ  20000000
 #define LCD_SPI_MODE        3
 #define LCD_INVERT_COLOR    true
 #define LCD_RGB_ORDER       LCD_RGB_ELEMENT_ORDER_BGR
-#define LCD_CAROUSEL_PERIOD_MS 2000
 
 #define LCD_BLK_TIMER       LEDC_TIMER_1
 #define LCD_BLK_CHANNEL     LEDC_CHANNEL_1
@@ -43,53 +35,109 @@ static const char *TAG = "lcd_st7789";
 
 static esp_lcd_panel_io_handle_t s_lcd_io = NULL;
 static esp_lcd_panel_handle_t s_lcd_panel = NULL;
-static uint8_t *s_frame_buffer = NULL;
-static int s_current_frame = 0;
+static uint16_t *s_frame_buffer = NULL;
 static bool s_lcd_initialized = false;
 
-static inline void put_color(uint8_t *buf, int index, uint16_t color)
+/* The panel expects big-endian RGB565 bytes, the buffer is byte addressed. */
+static inline void fb_put_pixel(int x, int y, uint16_t color)
 {
-    buf[index * 2 + 0] = (uint8_t)(color >> 8);
-    buf[index * 2 + 1] = (uint8_t)(color & 0xFF);
+    if (x < 0 || x >= LCD_H_RES || y < 0 || y >= LCD_V_RES) {
+        return;
+    }
+    uint8_t *p = (uint8_t *)s_frame_buffer + ((size_t)y * LCD_H_RES + (size_t)x) * 2;
+    p[0] = (uint8_t)(color >> 8);
+    p[1] = (uint8_t)(color & 0xFF);
 }
 
-static esp_err_t draw_frame(int frame)
+void lcd_st7789_clear(uint16_t color)
 {
-    if (s_lcd_panel == NULL || s_frame_buffer == NULL) {
-        return ESP_ERR_INVALID_STATE;
+    lcd_st7789_fill_rect(0, 0, LCD_H_RES, LCD_V_RES, color);
+}
+
+void lcd_st7789_fill_rect(int x, int y, int w, int h, uint16_t color)
+{
+    if (s_frame_buffer == NULL) {
+        return;
     }
-    if (frame < 0 || frame >= HALLOWEEN_FRAME_COUNT) {
-        return ESP_ERR_INVALID_ARG;
+    int x0 = x < 0 ? 0 : x;
+    int y0 = y < 0 ? 0 : y;
+    int x1 = x + w;
+    int y1 = y + h;
+    if (x1 > LCD_H_RES) {
+        x1 = LCD_H_RES;
+    }
+    if (y1 > LCD_V_RES) {
+        y1 = LCD_V_RES;
     }
 
-    const uint16_t bg_color = halloween_palette[0];
-    const uint8_t *image = halloween_frames[frame];
-
-    for (int y = 0; y < LCD_HEIGHT; y++) {
-        int img_y = y - LCD_IMAGE_Y_OFFSET;
-        for (int x = 0; x < HALLOWEEN_FRAME_WIDTH; x++) {
-            uint16_t color = bg_color;
-            if (img_y >= 0 && img_y < HALLOWEEN_FRAME_HEIGHT) {
-                uint8_t packed = image[img_y * (HALLOWEEN_FRAME_WIDTH / 2) + (x >> 1)];
-                int idx = (x & 1) ? (packed & 0x0F) : (packed >> 4);
-                color = halloween_palette[idx];
-            }
-            put_color(s_frame_buffer, y * HALLOWEEN_FRAME_WIDTH + x, color);
+    for (int yy = y0; yy < y1; yy++) {
+        uint8_t *row = (uint8_t *)s_frame_buffer + ((size_t)yy * LCD_H_RES + (size_t)x0) * 2;
+        for (int xx = x0; xx < x1; xx++) {
+            row[0] = (uint8_t)(color >> 8);
+            row[1] = (uint8_t)(color & 0xFF);
+            row += 2;
         }
     }
-
-    return esp_lcd_panel_draw_bitmap(s_lcd_panel, 0, 0,
-                                     HALLOWEEN_FRAME_WIDTH, LCD_HEIGHT,
-                                     s_frame_buffer);
 }
 
-static void carousel_task(void *arg)
+void lcd_st7789_draw_hline(int x, int y, int w, uint16_t color)
 {
-    while (1) {
-        vTaskDelay(pdMS_TO_TICKS(LCD_CAROUSEL_PERIOD_MS));
-        s_current_frame = (s_current_frame + 1) % HALLOWEEN_FRAME_COUNT;
-        draw_frame(s_current_frame);
+    lcd_st7789_fill_rect(x, y, w, 1, color);
+}
+
+/* RGB565 blend: level 0 = bg, 3 = fg, 1/2 = in between. */
+static inline uint16_t blend565(uint16_t bg, uint16_t fg, int level)
+{
+    if (level <= 0) {
+        return bg;
     }
+    if (level >= 3) {
+        return fg;
+    }
+
+    int br = (bg >> 11) & 0x1F, bg_g = (bg >> 5) & 0x3F, bb = bg & 0x1F;
+    int fr = (fg >> 11) & 0x1F, fg_g = (fg >> 5) & 0x3F, fb = fg & 0x1F;
+
+    int r = br + ((fr - br) * level) / 3;
+    int g = bg_g + ((fg_g - bg_g) * level) / 3;
+    int b = bb + ((fb - bb) * level) / 3;
+    return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+void lcd_st7789_draw_glyph(int x, int y, int w, int h, int stride,
+                           const uint8_t *bits, uint16_t fg, uint16_t bg)
+{
+    if (s_frame_buffer == NULL || bits == NULL) {
+        return;
+    }
+
+    uint16_t palette[4];
+    for (int level = 0; level < 4; level++) {
+        palette[level] = blend565(bg, fg, level);
+    }
+
+    for (int row = 0; row < h; row++) {
+        const uint8_t *line = bits + (size_t)row * (size_t)stride;
+        int py = y + row;
+        if (py < 0 || py >= LCD_V_RES) {
+            continue;
+        }
+        for (int col = 0; col < w; col++) {
+            int bit = col * 2;
+            int level = (line[bit >> 3] >> (6 - (bit & 6))) & 0x03;
+            if (level != 0) {
+                fb_put_pixel(x + col, py, palette[level]);
+            }
+        }
+    }
+}
+
+esp_err_t lcd_st7789_flush(void)
+{
+    if (!s_lcd_initialized || s_lcd_panel == NULL || s_frame_buffer == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return esp_lcd_panel_draw_bitmap(s_lcd_panel, 0, 0, LCD_H_RES, LCD_V_RES, s_frame_buffer);
 }
 
 esp_err_t lcd_st7789_set_backlight(bool on)
@@ -120,13 +168,14 @@ esp_err_t lcd_st7789_init(void)
 {
     esp_err_t err;
 
-    const size_t frame_size = (size_t)LCD_WIDTH * LCD_HEIGHT * 2;
-    s_frame_buffer = heap_caps_malloc(frame_size, MALLOC_CAP_DMA);
+    const size_t frame_size = (size_t)LCD_H_RES * LCD_V_RES * sizeof(uint16_t);
+    /* PSRAM first: a full frame costs 131 KB, internal RAM is needed by WiFi/TLS. */
+    s_frame_buffer = heap_caps_malloc(frame_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (s_frame_buffer == NULL) {
-        s_frame_buffer = heap_caps_malloc(frame_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_frame_buffer = heap_caps_malloc(frame_size, MALLOC_CAP_DMA);
     }
     if (s_frame_buffer == NULL) {
-        ESP_LOGE(TAG, "alloc frame buffer failed");
+        ESP_LOGE(TAG, "alloc frame buffer failed (%u bytes)", (unsigned)frame_size);
         return ESP_ERR_NO_MEM;
     }
 
@@ -136,7 +185,7 @@ esp_err_t lcd_st7789_init(void)
         .miso_io_num = -1,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
-        .max_transfer_sz = LCD_WIDTH * LCD_DMA_CHUNK_HEIGHT * 2,
+        .max_transfer_sz = LCD_H_RES * LCD_DMA_CHUNK_HEIGHT * 2,
     };
     err = spi_bus_initialize(LCD_SPI_HOST, &bus_config, SPI_DMA_CH_AUTO);
     if (err != ESP_OK) {
@@ -214,9 +263,10 @@ esp_err_t lcd_st7789_init(void)
         return err;
     }
 
-    err = draw_frame(s_current_frame);
+    lcd_st7789_clear(0x0000);
+    err = lcd_st7789_flush();
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "draw_frame failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "flush failed: %s", esp_err_to_name(err));
         return err;
     }
 
@@ -231,9 +281,6 @@ esp_err_t lcd_st7789_init(void)
         return err;
     }
 
-    xTaskCreate(carousel_task, "lcd_carousel", 2048, NULL, 5, NULL);
-
-    ESP_LOGI(TAG, "ST7789 ready: %dx%d, %d frames, %u ms interval",
-             LCD_WIDTH, LCD_HEIGHT, HALLOWEEN_FRAME_COUNT, LCD_CAROUSEL_PERIOD_MS);
+    ESP_LOGI(TAG, "ST7789 ready: %dx%d @ %d MHz", LCD_H_RES, LCD_V_RES, LCD_PIXEL_CLOCK_HZ / 1000000);
     return ESP_OK;
 }

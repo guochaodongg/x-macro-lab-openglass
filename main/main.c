@@ -1,13 +1,14 @@
 /*
- * Seeed Studio XIAO ESP32S3 - LED / BOOT key / ST7789 LCD demo
- * ------------------------------------------------------------
+ * Seeed Studio XIAO ESP32S3 - LED / BOOT key / ST7789 clock
+ * --------------------------------------------------------
  * Hardware:
  *   - User LED : GPIO21, ORANGE, ACTIVE LOW (0 = on, 1 = off)
  *   - BOOT key : GPIO0,  ACTIVE LOW, RTC GPIO, EXT0 wake source
- *   - LCD      : ST7789 1.69" 240x280 SPI, 12-frame Halloween carousel
+ *   - LCD      : ST7789 1.69" 240x280 SPI, clock screen
  *
  * Behaviour:
- *   - Power on / reset          -> LED blinks at 1 Hz, LCD shows image
+ *   - Power on / reset          -> LED blinks at 1 Hz, LCD shows date / time /
+ *                                  timezone / weather
  *   - Short press of BOOT       -> enter deep sleep (LED/LCD off)
  *   - Short press of BOOT again -> wake from deep sleep and resume
  */
@@ -20,7 +21,9 @@
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "clock_ui.h"
 #include "lcd_st7789.h"
+#include "net_clock.h"
 
 #define USER_LED_PIN       GPIO_NUM_21
 #define BOOT_KEY_PIN       GPIO_NUM_0
@@ -53,6 +56,7 @@ static void power_off(void)
     ESP_LOGI(TAG, "BOOT pressed -> entering deep sleep");
 
     gpio_set_level(USER_LED_PIN, 1);
+    net_clock_stop();
     lcd_st7789_sleep();
 
     ESP_ERROR_CHECK(esp_sleep_enable_ext0_wakeup(BOOT_KEY_PIN, KEY_ACTIVE_LEVEL));
@@ -106,10 +110,13 @@ void app_main(void)
 
     esp_err_t lcd_err = lcd_st7789_init();
     if (lcd_err == ESP_OK) {
-        ESP_LOGI(TAG, "LCD ready, carousel running");
+        clock_ui_start();
     } else {
         ESP_LOGE(TAG, "LCD init failed: %s", esp_err_to_name(lcd_err));
     }
+
+    /* WiFi / SNTP / weather run in the background and repaint on change. */
+    net_clock_start();
 
     xTaskCreate(led_task, "led", 2048, NULL, 5, NULL);
     xTaskCreate(power_key_task, "power_key", 2048, NULL, 5, NULL);

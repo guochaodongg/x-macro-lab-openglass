@@ -1,0 +1,75 @@
+menu "Clock demo"
+
+    config APP_WIFI_SSID
+        string "WiFi SSID"
+        default ""
+        help
+            SSID of the 2.4 GHz network the clock joins for NTP time and
+            weather. Leave empty to run fully offline (RTC time only).
+
+    config APP_WIFI_PASSWORD
+        string "WiFi password"
+        default ""
+        help
+            Password for the SSID above. Leave empty for an open network.
+
+    config APP_TZ
+        string "POSIX timezone string"
+        default "CST-8"
+        help
+            POSIX TZ string, e.g. CST-8 for China Standard Time,
+            JST-9 for Japan, EST5EDT for the US east coast,
+            CET-1CEST,M3.5.0,M10.5.0/3 for central Europe.
+
+    config APP_TZ_LABEL
+        string "Timezone label on screen"
+        default "UTC+08:00"
+        help
+            ASCII label drawn under the clock. Keep it short (<= 12 chars).
+
+    choice APP_WEATHER_SOURCE
+        prompt "Weather data source"
+        default APP_WEATHER_SOURCE_CN
+        help
+            China Weather (China Meteorological data, mirrored by
+            t.weather.itboy.net) uses plain HTTP, needs no API key and is
+            reachable from mainland China. Open-Meteo needs HTTPS and usually
+            times out on Chinese mobile networks.
+
+        config APP_WEATHER_SOURCE_CN
+            bool "China Weather via t.weather.itboy.net (HTTP)"
+
+        config APP_WEATHER_SOURCE_OPEN_METEO
+            bool "Open-Meteo (HTTPS)"
+    endchoice
+
+    config APP_WEATHER_CITY_ID
+        string "China Weather city id"
+        default "101040100"
+        depends on APP_WEATHER_SOURCE_CN
+        help
+            9 digit city code, for example 101040100 Chongqing,
+            101010100 Beijing, 101020100 Shanghai, 101280101 Guangzhou.
+
+    config APP_LATITUDE
+        string "Weather latitude"
+        default "29.5630"
+        depends on APP_WEATHER_SOURCE_OPEN_METEO
+        help
+            Decimal degrees, south of the equator needs a leading minus.
+
+    config APP_LONGITUDE
+        string "Weather longitude"
+        default "106.5516"
+        depends on APP_WEATHER_SOURCE_OPEN_METEO
+        help
+            Decimal degrees, west of Greenwich needs a leading minus.
+
+    config APP_WEATHER_PERIOD_MIN
+        int "Weather refresh period (minutes)"
+        range 5 240
+        default 20
+        help
+            How often the Open-Meteo current weather is fetched.
+
+endmenu

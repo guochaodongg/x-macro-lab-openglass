@@ -9,10 +9,11 @@
   .\build.ps1 flash -Port COM3
   .\build.ps1 monitor -Port COM3
   .\build.ps1 erase -Port COM3
+  .\build.ps1 factory      # refresh firmware.factory.bin used by flash.bat
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("set-target", "build", "flash", "monitor", "fullflash", "menuconfig", "erase", "clean")]
+    [ValidateSet("set-target", "build", "flash", "monitor", "fullflash", "menuconfig", "erase", "clean", "factory")]
     [string]$Action = "build",
 
     [string]$Port = "COM3",
@@ -45,4 +46,11 @@ switch ($Action) {
     "menuconfig" { & $py $idf menuconfig }
     "erase"      { & $py $idf -p $Port erase_flash }
     "clean"      { & $py $idf clean }
+    "factory"    {
+        & $py -m esptool --chip esp32s3 merge-bin -o firmware.factory.bin `
+            --flash-mode dio --flash-freq 80m --flash-size 8MB `
+            0x0 build\bootloader\bootloader.bin `
+            0x8000 build\partition_table\partition-table.bin `
+            0x10000 build\xiao_esp32s3_blink.bin
+    }
 }
